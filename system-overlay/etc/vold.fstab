@@ -1,0 +1,12 @@
+## Samsung Froyo vold.fstab - SM-T113 port
+## microSD slot = sprd-sdhci.0 / mmc1 (from the T113 KitKat fstab.sc8830).
+## The T113 has no separate internal "sdcard" partition, so the microSD is /mnt/sdcard.
+
+{
+	mount_deep = 0
+	ums_path = /sys/class/android_usb/android0/f_mass_storage/lun/file
+	asec = enable
+	discard = disable
+	mbr_policy = skip
+}
+dev_mount sdcard /mnt/sdcard auto /devices/sprd-sdhci.0/mmc_host/mmc1

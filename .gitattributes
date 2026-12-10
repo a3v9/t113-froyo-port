@@ -1,0 +1,2 @@
+# Files that run on the device must keep LF line endings
+* text=auto eol=lf

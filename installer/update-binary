@@ -1,0 +1,103 @@
+#!/sbin/sh
+# SM-T113 Froyo 2.2.1 (GT-P1010 UJKB4) port installer - TWRP shell update-binary
+# args: $1 = API version, $2 = output fd, $3 = zip path
+OUTFD=$2
+ZIP="$3"
+BYNAME=/dev/block/platform/sprd-sdhci.3/by-name
+TMP=/tmp/froyoport
+
+ui_print() { echo "ui_print $1" > /proc/self/fd/$OUTFD; echo "ui_print" > /proc/self/fd/$OUTFD; }
+abort() { ui_print "ERROR: $1"; umount /system 2>/dev/null; rm -rf "$TMP"; exit 1; }
+
+ui_print "SM-T113 Froyo 2.2.1 (GT-P1010 UJKB4 port)"
+ui_print "-----------------------------------------"
+
+# --- device check: only the sc8830 eMMC layout of the T113 is accepted ---
+[ -d $BYNAME ] || abort "$BYNAME missing - this is not an SM-T113"
+for p in KERNEL system userdata CSC; do
+    [ -e $BYNAME/$p ] || abort "partition $p not found in $BYNAME"
+done
+
+# by-name -> /dev/block/mmcblk0pN, padded to the 21-char placeholder width
+resolve() {
+    l=$(readlink -f $BYNAME/$1)
+    case "$l" in
+        /dev/block/mmcblk0p[0-9]) echo "$l " ;;
+        /dev/block/mmcblk0p[0-9][0-9]) echo "$l" ;;
+        *) echo "" ;;
+    esac
+}
+SYS=$(resolve system);  [ -n "$SYS" ]  || abort "cannot resolve system"
+DAT=$(resolve userdata); [ -n "$DAT" ] || abort "cannot resolve userdata"
+CAC=$(resolve CSC);     [ -n "$CAC" ]  || abort "cannot resolve CSC (cache)"
+KRN=$(readlink -f $BYNAME/KERNEL)
+[ -b "$KRN" ] || abort "cannot resolve KERNEL"
+ui_print "system=$SYS data=$DAT cache=$CAC kernel=$KRN"
+
+mkdir -p "$TMP"
+cd "$TMP" || abort "no /tmp"
+unzip -o "$ZIP" boot.img perms.sh placeholders.txt -d "$TMP" >/dev/null || abort "unzip failed"
+
+# --- patch partition paths into the (uncompressed) ramdisk's init.rc ---
+ui_print "Patching partition paths into boot.img..."
+while read NAME OFF; do
+    case "$NAME" in
+        SYSTEM) VAL="$SYS" ;;
+        DATA)   VAL="$DAT" ;;
+        CACHE)  VAL="$CAC" ;;
+        *) abort "bad placeholders.txt entry $NAME" ;;
+    esac
+    printf '%s' "$VAL" | dd of="$TMP/boot.img" bs=1 seek=$OFF conv=notrunc 2>/dev/null
+    GOT=$(dd if="$TMP/boot.img" bs=1 skip=$OFF count=21 2>/dev/null)
+    [ "$GOT" = "$VAL" ] || abort "patch verify failed at $OFF"
+done < "$TMP/placeholders.txt"
+grep -q '__SYSTEM__\|__DATA____\|__CACHE___' "$TMP/boot.img" && abort "unpatched placeholder left in boot.img"
+
+KNUM=${KRN##*/}
+BOOT_SZ=$(wc -c < "$TMP/boot.img")
+PART_SZ=$(( $(cat /sys/class/block/$KNUM/size) * 512 ))
+[ "$BOOT_SZ" -le "$PART_SZ" ] || abort "boot.img ($BOOT_SZ) > KERNEL partition ($PART_SZ)"
+
+# --- back up the stock kernel partition once (kept across factory resets) ---
+mount /data 2>/dev/null
+if [ -d /data/media/0 ] && [ ! -f /data/media/0/T113-stock-KERNEL.img ]; then
+    ui_print "Backing up stock KERNEL to /data/media/0/T113-stock-KERNEL.img"
+    dd if=$KRN of=/data/media/0/T113-stock-KERNEL.img bs=4096 2>/dev/null
+fi
+
+# --- system ---
+ui_print "Wiping /system..."
+umount /system 2>/dev/null
+mount -t ext4 $SYS /system || abort "cannot mount /system"
+rm -rf /system/* /system/.[!.]* 2>/dev/null
+
+ui_print "Extracting Froyo /system (a few minutes)..."
+unzip -p "$ZIP" system.tar | tar -xf - -C /system || abort "extracting system.tar failed"
+[ -f /system/build.prop ] && [ -f /system/framework/framework.jar ] || abort "system extraction incomplete"
+
+ui_print "Setting permissions and symlinks..."
+sh "$TMP/perms.sh" || abort "perms.sh failed"
+sync
+umount /system
+
+# --- kernel partition: stock T113 kernel + Froyo ramdisk ---
+ui_print "Flashing boot.img (T113 kernel + Froyo ramdisk)..."
+dd if="$TMP/boot.img" of=$KRN bs=4096 || abort "dd boot.img failed"
+sync
+
+# --- /data from KitKat will not work with Froyo ---
+if [ -d /data/dalvik-cache ]; then
+    ui_print "Clearing /data/dalvik-cache..."
+    rm -rf /data/dalvik-cache/*
+fi
+if [ -f /data/system/packages.xml ] && [ ! -f /data/froyoport ]; then
+    ui_print " "
+    ui_print "WARNING: /data holds another Android version."
+    ui_print "Do Wipe > Factory reset (data + cache + dalvik)"
+    ui_print "before rebooting, or Froyo will not boot."
+fi
+umount /data 2>/dev/null
+rm -rf "$TMP"
+
+ui_print "Done. First boot can take several minutes (dexopt)."
+exit 0

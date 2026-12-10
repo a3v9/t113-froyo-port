@@ -1,0 +1,9 @@
+# Firmware-derived files: Samsung/Broadcom binaries are not redistributed here
+work/
+out/
+*.img
+*.rfs
+*.tar
+*.zip
+__pycache__/
+*.pyc
